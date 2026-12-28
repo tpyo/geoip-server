@@ -94,11 +94,37 @@ Example response:
 
 ### Docker usage
 
-Copy your MMDB file to the project root and build the docker image:
+Multi-arch (amd64/arm64) images are published to
+[GHCR](https://github.com/tpyo/geoip-server/pkgs/container/geoip-server):
 
 ```sh
-cp /path/to/GeoIP2-City.mmdb .
-
-docker build -t geoip-server .
+docker pull ghcr.io/tpyo/geoip-server:latest
 ```
 
+The image contains only the `/geoip-server` binary. It does not include a database.
+
+#### Mount the database
+
+```sh
+docker run --rm -p 3000:3000 -v /path/to/GeoIP2-City.mmdb:/GeoIP2-City.mmdb:ro \
+  ghcr.io/tpyo/geoip-server:latest /geoip-server 0.0.0.0:3000 /GeoIP2-City.mmdb
+```
+
+#### Bake the database into your own image
+
+Use the published image as a build stage and copy the binary into an image alongside your MMDB file:
+
+```dockerfile
+FROM ghcr.io/tpyo/geoip-server:latest AS server
+
+FROM scratch
+COPY --from=server /geoip-server /geoip-server
+COPY GeoIP2-City.mmdb /GeoIP2-City.mmdb
+EXPOSE 3000
+CMD ["/geoip-server", "0.0.0.0:3000", "/GeoIP2-City.mmdb"]
+```
+
+```sh
+docker build -t my-geoip-server .
+docker run --rm -p 3000:3000 my-geoip-server
+```
