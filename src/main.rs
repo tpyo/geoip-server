@@ -65,30 +65,36 @@ async fn handle_healthcheck() -> Result<Response<Full<Bytes>>, Error> {
     .body(Full::new(Bytes::from("{\"status\": \"healthy\"}"))).unwrap())
 }
 
+fn lookup_json(db: &maxminddb::Reader<Mmap>, ip: IpAddr) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+    let result = db.lookup(ip)?;
+    // Keep the borrowed City records and their existing JSON representation.
+    // Other databases have their own fields that the City decoder would discard.
+    let json = match db.metadata().database_type.as_str() {
+        "GeoIP2-City" | "GeoLite2-City" => result
+            .decode::<geoip2::City>()?
+            .as_ref()
+            .map(serde_json::to_vec),
+        _ => result
+            .decode::<serde_json::Value>()?
+            .as_ref()
+            .map(serde_json::to_vec),
+    };
+    Ok(json.transpose()?)
+}
+
 async fn handle_request(path: &str, db: Arc<maxminddb::Reader<Mmap>>) -> Result<Response<Full<Bytes>>, Error> {
     let body: Full<Bytes>;
     let status: StatusCode;
 
     if let Ok(ipaddr) = path.parse::<IpAddr>() {
-        match db.lookup(ipaddr) {
-            Ok(lookup_result) => {
-                if lookup_result.has_data() {
-                    match lookup_result.decode::<geoip2::City>() {
-                        Ok(city) => {
-                            status = StatusCode::OK;
-                            body = Full::new(Bytes::from(
-                                serde_json::to_string(&city).unwrap().to_string(),
-                            ));
-                        },
-                        Err(_) => {
-                            status = StatusCode::INTERNAL_SERVER_ERROR;
-                            body = Full::new(Bytes::from("{\"error\": \"internal_error\"}"));
-                        }
-                    }
-                } else {
-                    status = StatusCode::NOT_FOUND;
-                    body = Full::new(Bytes::from("{\"error\": \"not_found\"}"));
-                }
+        match lookup_json(&db, ipaddr) {
+            Ok(Some(json)) => {
+                status = StatusCode::OK;
+                body = Full::new(Bytes::from(json));
+            },
+            Ok(None) => {
+                status = StatusCode::NOT_FOUND;
+                body = Full::new(Bytes::from("{\"error\": \"not_found\"}"));
             },
             Err(_) => {
                 status = StatusCode::INTERNAL_SERVER_ERROR;
@@ -128,29 +134,53 @@ mod tests {
     use http_body_util::BodyExt;
     use tokio_test::assert_ok;
 
-    async fn mock_handle_request(ip: &str) -> Result<Response<Full<Bytes>>, Error> {
+    async fn mock_handle_request(database: &str, ip: &str) -> Result<Response<Full<Bytes>>, Error> {
+        let path = format!("MaxMind-DB/test-data/{database}-Test.mmdb");
         // SAFETY: Test database file is read-only and won't be modified during the test.
-        let db = unsafe { Arc::new(maxminddb::Reader::open_mmap("MaxMind-DB/test-data/GeoIP2-City-Test.mmdb").unwrap()) };
+        let db = unsafe { Arc::new(maxminddb::Reader::open_mmap(path).unwrap()) };
         handle_request(ip, db).await
+    }
+
+    async fn lookup_record(database: &str, ip: &str) -> serde_json::Value {
+        let mut data = mock_handle_request(database, ip).await.unwrap();
+        assert_eq!(data.headers().get(CONTENT_TYPE).unwrap(), "application/json");
+        assert_eq!(data.status(), StatusCode::OK);
+        let body = data.frame().await.unwrap().unwrap().into_data().unwrap();
+        serde_json::from_slice(&body).unwrap()
     }
 
     #[tokio::test]
     async fn test_handle_request_with_valid_ip() {
-        let ip = "89.160.20.128";
-        let response = mock_handle_request(ip).await;
-        assert_ok!(&response);
-        let mut data = response.unwrap();
-        assert_eq!(data.headers().get(CONTENT_TYPE).unwrap(), "application/json");
-        assert_eq!(data.status(), StatusCode::OK);
-        let body = data.frame().await.unwrap().unwrap().into_data().unwrap();
-        let json = serde_json::from_slice::<serde_json::Value>(&body).unwrap();
+        let json = lookup_record("GeoIP2-City", "89.160.20.128").await;
         assert_eq!(json["city"]["names"]["en"], "Linköping");
+    }
+
+    #[tokio::test]
+    async fn test_handle_request_with_anonymous_ip_database() {
+        let json = lookup_record("GeoIP2-Anonymous-IP", "1.2.3.4").await;
+        assert_eq!(json, serde_json::json!({
+            "is_anonymous": true,
+            "is_anonymous_vpn": true
+        }));
+
+        let json = lookup_record("GeoIP2-Anonymous-IP", "abcd:1000::1").await;
+        assert_eq!(json, serde_json::json!({
+            "is_anonymous": true,
+            "is_public_proxy": true
+        }));
+    }
+
+    #[tokio::test]
+    async fn test_handle_request_with_asn_database() {
+        let json = lookup_record("GeoLite2-ASN", "1.0.0.1").await;
+        assert_eq!(json["autonomous_system_number"], 15169);
+        assert_eq!(json["autonomous_system_organization"], "Google Inc.");
     }
 
     #[tokio::test]
     async fn test_handle_request_with_unknown_ip() {
         let ip = "192.168.0.1";
-        let response = mock_handle_request(ip).await;
+        let response = mock_handle_request("GeoIP2-City", ip).await;
         assert_ok!(&response);
         let data = response.unwrap();
         assert_eq!(data.headers().get(CONTENT_TYPE).unwrap(), "application/json");
@@ -160,7 +190,7 @@ mod tests {
     #[tokio::test]
     async fn test_handle_request_with_invalid_ip() {
         let ip = "invalid-ip";
-        let response = mock_handle_request(ip).await;
+        let response = mock_handle_request("GeoIP2-City", ip).await;
         assert_ok!(&response);
         let data = response.unwrap();
         assert_eq!(data.status(), StatusCode::BAD_REQUEST);

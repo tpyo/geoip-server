@@ -6,6 +6,11 @@ Fast, lightweight MaxMind GeoIP lookup server written in Rust
 ### Starting the server
 Usage: `./geoip-server localhost:3000 MaxMind-DB/test-data/GeoIP2-City-Test.mmdb`
 
+Pass one MMDB file at startup. The server reads its database type from the file.
+GeoIP2 and GeoLite2 City databases keep their City response format. For other
+databases, such as GeoIP2 Anonymous IP and GeoLite2 ASN, the response contains
+the fields stored in the matching record.
+
 ### Querying
 Make a GET request to http://localhost:3000
 ```sh
@@ -58,10 +63,8 @@ Example response:
     "accuracy_radius": 76,
     "latitude": 58.4167,
     "longitude": 15.6167,
-    "metro_code": null,
     "time_zone": "Europe/Stockholm"
   },
-  "postal": null,
   "registered_country": {
     "geoname_id": 2921044,
     "is_in_european_union": true,
@@ -77,7 +80,6 @@ Example response:
       "zh-CN": "德国"
     }
   },
-  "represented_country": null,
   "subdivisions": [
     {
       "geoname_id": 2685867,
@@ -87,8 +89,25 @@ Example response:
         "fr": "Comté d'Östergötland"
       }
     }
-  ],
-  "traits": null
+  ]
+}
+```
+
+### Anonymous IP example
+
+Start the server with the Anonymous IP test database.
+
+```sh
+./geoip-server localhost:3000 MaxMind-DB/test-data/GeoIP2-Anonymous-IP-Test.mmdb
+```
+
+In another terminal, `curl http://localhost:3000/1.2.3.4` returns the two flags
+stored for this address in the test database.
+
+```json
+{
+  "is_anonymous": true,
+  "is_anonymous_vpn": true
 }
 ```
 
