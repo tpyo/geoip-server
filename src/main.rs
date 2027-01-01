@@ -5,7 +5,7 @@ use hyper::body::Bytes;
 use hyper::server::conn::http1;
 use hyper::Error;
 use hyper::{service::service_fn, Response};
-use hyper::header::CONTENT_TYPE;
+use hyper::header::{HeaderValue, CONTENT_TYPE};
 use hyper::StatusCode;
 use hyper_util::rt::TokioIo;
 use maxminddb::Mmap;
@@ -13,7 +13,6 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::env;
 use tokio::net::TcpListener;
-
 use writer::Json;
 
 
@@ -40,35 +39,26 @@ async fn run_server(listener: TcpListener, db: Arc<maxminddb::Reader<Mmap>>) -> 
 
         tokio::spawn(async move {
             let service = service_fn(move |req| {
-                let db = db.clone();
-                let path = req.uri().path().trim_start_matches('/').to_string();
+                let response = match req.uri().path().trim_start_matches('/') {
+                    "healthz" => handle_healthcheck(),
+                    path => handle_request(path, &db),
+                };
 
-                async move {
-                    match path.as_str() {
-                        "healthz" => {
-                            handle_healthcheck().await
-                        },
-                        _ => {
-                            handle_request(&path, db).await
-                        }
-                    }
-                }
+                std::future::ready(Ok::<_, Error>(response))
             });
 
             if let Err(err) = http1::Builder::new().serve_connection(io, service).await {
-                println!("Error serving connection: {:?}", err);
+                println!("Error serving connection: {err:?}");
             }
         });
     }
 }
 
-async fn handle_healthcheck() -> Result<Response<Full<Bytes>>, Error> {
-    Ok(Response::builder()
-    .status(StatusCode::OK)
-    .body(Full::new(Bytes::from("{\"status\": \"healthy\"}"))).unwrap())
+fn handle_healthcheck() -> Response<Full<Bytes>> {
+    Response::new(Full::new(Bytes::from("{\"status\": \"healthy\"}")))
 }
 
-async fn handle_request(path: &str, db: Arc<maxminddb::Reader<Mmap>>) -> Result<Response<Full<Bytes>>, Error> {
+fn handle_request(path: &str, db: &maxminddb::Reader<Mmap>) -> Response<Full<Bytes>> {
     let (status, body) = match path.parse::<IpAddr>() {
         Ok(ipaddr) => match db.lookup(ipaddr).and_then(|result| result.decode::<Json>()) {
             Ok(Some(Json(json))) => (StatusCode::OK, Bytes::from(json)),
@@ -78,10 +68,10 @@ async fn handle_request(path: &str, db: Arc<maxminddb::Reader<Mmap>>) -> Result<
         Err(_) => (StatusCode::BAD_REQUEST, Bytes::from("{\"error\": \"invalid_ip\"}")),
     };
 
-    Ok::<_, Error>(Response::builder()
-    .header(CONTENT_TYPE, "application/json")
-    .status(status)
-    .body(Full::new(body)).unwrap())
+    let mut response = Response::new(Full::new(body));
+    *response.status_mut() = status;
+    response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response
 }
 
 #[tokio::main]
@@ -105,20 +95,17 @@ mod tests {
     use super::*;
     use http_body_util::BodyExt;
     use serde_json::{json, Value};
-    use tokio_test::assert_ok;
 
-    async fn mock_handle_request(database: &str, ip: &str) -> Result<Response<Full<Bytes>>, Error> {
+    fn mock_handle_request(database: &str, ip: &str) -> Response<Full<Bytes>> {
         let path = format!("MaxMind-DB/test-data/{database}.mmdb");
         // SAFETY: Test database file is read-only and won't be modified during the test.
-        let db = unsafe { Arc::new(maxminddb::Reader::open_mmap(path).unwrap()) };
-        handle_request(ip, db).await
+        let db = unsafe { maxminddb::Reader::open_mmap(path).unwrap() };
+        handle_request(ip, &db)
     }
 
     /// Looks up an address that has a record and returns the response body.
     async fn lookup(database: &str, ip: &str) -> Bytes {
-        let response = mock_handle_request(database, ip).await;
-        assert_ok!(&response);
-        let mut data = response.unwrap();
+        let mut data = mock_handle_request(database, ip);
         assert_eq!(data.headers().get(CONTENT_TYPE).unwrap(), "application/json");
         assert_eq!(data.status(), StatusCode::OK, "{database} {ip}");
         data.frame().await.unwrap().unwrap().into_data().unwrap()
@@ -194,8 +181,8 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn test_handle_request_with_hostile_database() {
+    #[test]
+    fn test_handle_request_with_hostile_database() {
         // Small files whose records expand to far more data than the file holds.
         // The decoder's limits must stop the response from doing the same.
         let databases = [
@@ -204,28 +191,23 @@ mod tests {
         ];
 
         for database in databases {
-            let response = mock_handle_request(database, "1.1.1.1").await;
-            assert_ok!(&response);
-            assert_eq!(response.unwrap().status(), StatusCode::INTERNAL_SERVER_ERROR, "{database}");
+            let response = mock_handle_request(database, "1.1.1.1");
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR, "{database}");
         }
     }
 
-    #[tokio::test]
-    async fn test_handle_request_with_unknown_ip() {
+    #[test]
+    fn test_handle_request_with_unknown_ip() {
         let ip = "192.168.0.1";
-        let response = mock_handle_request("GeoIP2-City-Test", ip).await;
-        assert_ok!(&response);
-        let data = response.unwrap();
+        let data = mock_handle_request("GeoIP2-City-Test", ip);
         assert_eq!(data.headers().get(CONTENT_TYPE).unwrap(), "application/json");
         assert_eq!(data.status(), StatusCode::NOT_FOUND);
     }
 
-    #[tokio::test]
-    async fn test_handle_request_with_invalid_ip() {
+    #[test]
+    fn test_handle_request_with_invalid_ip() {
         let ip = "invalid-ip";
-        let response = mock_handle_request("GeoIP2-City-Test", ip).await;
-        assert_ok!(&response);
-        let data = response.unwrap();
+        let data = mock_handle_request("GeoIP2-City-Test", ip);
         assert_eq!(data.status(), StatusCode::BAD_REQUEST);
     }
 }
