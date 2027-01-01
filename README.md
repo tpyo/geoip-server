@@ -58,10 +58,8 @@ Example response:
     "accuracy_radius": 76,
     "latitude": 58.4167,
     "longitude": 15.6167,
-    "metro_code": null,
     "time_zone": "Europe/Stockholm"
   },
-  "postal": null,
   "registered_country": {
     "geoname_id": 2921044,
     "is_in_european_union": true,
@@ -77,7 +75,6 @@ Example response:
       "zh-CN": "德国"
     }
   },
-  "represented_country": null,
   "subdivisions": [
     {
       "geoname_id": 2685867,
@@ -87,8 +84,32 @@ Example response:
         "fr": "Comté d'Östergötland"
       }
     }
-  ],
-  "traits": null
+  ]
+}
+```
+
+### Supported databases
+
+Tested against the [MaxMind test databases](https://github.com/maxmind/MaxMind-DB/tree/main/test-data):
+
+- GeoIP2 City, Country and Enterprise, including the Shield editions
+- GeoLite2 City, Country and ASN
+- GeoIP2 Anonymous IP, Connection Type, DensityIncome, Domain, IP Risk, ISP, Static IP Score and User Count
+- GeoIP Anonymous Plus, Postals, Regions and Residential Proxy
+
+For example, with `MaxMind-DB/test-data/GeoIP-Anonymous-Plus-Test.mmdb`:
+
+```sh
+curl http://localhost:3000/1.2.0.1
+```
+
+```json
+{
+  "anonymizer_confidence": 30,
+  "is_anonymous": true,
+  "is_anonymous_vpn": true,
+  "network_last_seen": "2025-04-14",
+  "provider_name": "foo"
 }
 ```
 

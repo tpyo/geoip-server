@@ -1,3 +1,4 @@
 [submodule "MaxMind-DB"]
 	path = MaxMind-DB
 	url = https://github.com/maxmind/MaxMind-DB/
+	branch = main
