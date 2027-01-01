@@ -1,4 +1,4 @@
-mod json;
+mod writer;
 
 use http_body_util::Full;
 use hyper::body::Bytes;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::env;
 use tokio::net::TcpListener;
 
-use json::Json;
+use writer::Json;
 
 
 fn parse_args() -> Result<(SocketAddr, String), Box<dyn std::error::Error>> {
