@@ -113,6 +113,18 @@ curl http://localhost:3000/1.2.0.1
 }
 ```
 
+### Health check
+
+`GET /healthz` returns `200 OK` once the database is loaded and the server is accepting connections, which makes it suitable for liveness and readiness probes.
+
+```sh
+curl http://localhost:3000/healthz
+```
+
+```json
+{"status": "healthy"}
+```
+
 ### Docker usage
 
 Multi-arch (amd64/arm64) images are published to
